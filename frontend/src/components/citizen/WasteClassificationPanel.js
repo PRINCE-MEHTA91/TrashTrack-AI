@@ -4,9 +4,6 @@
  * Shows an AI waste classification result after the citizen captures a photo.
  * This is an informational helper — it does NOT block or alter the existing
  * complaint submission flow in any way.
- *
- * Usage:
- *   <WasteClassificationPanel imageBase64={formData.image_url} token={token} />
  */
 
 import { useState, useEffect, useRef } from "react";
@@ -17,6 +14,7 @@ import {
   ChevronDown,
   ChevronUp,
   CheckCircle2,
+  RefreshCw,
 } from "lucide-react";
 import { API_URL } from "../../config/api.js";
 
@@ -33,72 +31,84 @@ function confidenceBg(pct) {
   return "bg-red-500";
 }
 
-// ── Main component ────────────────────────────────────────────────────────────
-export default function WasteClassificationPanel({ imageBase64, token }) {
+export default function WasteClassificationPanel({ imageBase64, token, onPredicted }) {
   const [status, setStatus] = useState("idle"); // idle | loading | done | error
   const [result, setResult] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [expanded, setExpanded] = useState(false);
 
-  // Track which image we last classified so we don't re-classify on unrelated renders
-  const lastClassifiedRef = useRef(null);
-
+  // Keep a reference to onPredicted callback so it doesn't trigger re-fetch
+  const onPredictedRef = useRef(onPredicted);
   useEffect(() => {
-    // Only classify when there is a new image
-    if (!imageBase64 || imageBase64 === lastClassifiedRef.current) return;
+    onPredictedRef.current = onPredicted;
+  }, [onPredicted]);
 
-    lastClassifiedRef.current = imageBase64;
+  const classifyImage = async (signal) => {
+    if (!imageBase64) return;
+
     setStatus("loading");
     setResult(null);
     setErrorMsg("");
     setExpanded(false);
 
-    let cancelled = false;
+    try {
+      const authToken = token || localStorage.getItem("token");
+      const res = await fetch(`${API_URL}/classify`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ image: imageBase64 }),
+        signal,
+      });
 
-    (async () => {
-      try {
-        const res = await fetch(`${API_URL}/classify`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ image: imageBase64 }),
-          signal: AbortSignal.timeout(35_000),
-        });
+      const data = await res.json();
 
-        if (cancelled) return;
-
-        const data = await res.json();
-
-        if (res.ok && data.success) {
-          setResult(data);
-          setStatus("done");
-        } else {
-          setErrorMsg(data.message || "Classification failed. Please try again.");
-          setStatus("error");
+      if (res.ok && data.success) {
+        setResult(data);
+        setStatus("done");
+        if (typeof onPredictedRef.current === "function") {
+          onPredictedRef.current(data);
         }
-      } catch (err) {
-        if (cancelled) return;
-        if (err.name === "TimeoutError" || err.name === "AbortError") {
-          setErrorMsg("Classification timed out. The AI service may be starting up.");
-        } else {
-          setErrorMsg("Could not reach the classification service.");
-        }
+      } else {
+        setErrorMsg(data.message || "Classification failed. Please try again.");
         setStatus("error");
       }
-    })();
+    } catch (err) {
+      if (err.name === "AbortError") {
+        // Fetch was aborted due to new image or unmount
+        return;
+      }
+      if (err.name === "TimeoutError") {
+        setErrorMsg("Classification timed out. The ML service may be starting up.");
+      } else {
+        setErrorMsg("Could not reach the classification service.");
+      }
+      setStatus("error");
+    }
+  };
+
+  useEffect(() => {
+    if (!imageBase64) {
+      setStatus("idle");
+      setResult(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    classifyImage(controller.signal);
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [imageBase64, token]);
+  }, [imageBase64]);
 
   // Don't render anything until there's something to show
   if (status === "idle") return null;
 
   return (
-    <div className="rounded-xl border border-surface-border bg-surface-muted overflow-hidden">
+    <div className="rounded-xl border border-surface-border bg-surface-muted overflow-hidden transition-all duration-300">
       {/* Header bar */}
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">
@@ -108,7 +118,7 @@ export default function WasteClassificationPanel({ imageBase64, token }) {
 
         {/* Loading spinner */}
         {status === "loading" && (
-          <div className="flex items-center gap-1.5 text-xs text-gray-400">
+          <div className="flex items-center gap-1.5 text-xs text-citizen-300">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             <span>Analysing…</span>
           </div>
@@ -123,6 +133,21 @@ export default function WasteClassificationPanel({ imageBase64, token }) {
             aria-label={expanded ? "Collapse predictions" : "Expand predictions"}
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+        )}
+
+        {/* Retry button on error */}
+        {status === "error" && (
+          <button
+            type="button"
+            onClick={() => {
+              const controller = new AbortController();
+              classifyImage(controller.signal);
+            }}
+            className="inline-flex items-center gap-1 text-xs text-citizen-400 hover:text-citizen-300 font-medium"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
           </button>
         )}
       </div>
@@ -191,11 +216,10 @@ export default function WasteClassificationPanel({ imageBase64, token }) {
           )}
 
           <p className="text-[10px] text-gray-500 leading-relaxed">
-            AI-assisted suggestion only. You can override the waste type in the form below.
+            AI-assisted suggestion. You can verify or change the waste type below.
           </p>
         </div>
       )}
     </div>
   );
 }
-

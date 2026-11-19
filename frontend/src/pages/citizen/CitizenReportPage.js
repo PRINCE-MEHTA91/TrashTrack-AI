@@ -489,6 +489,19 @@ export default function CitizenReportPage() {
           <WasteClassificationPanel
             imageBase64={formData.image_url}
             token={getToken()}
+            onPredicted={(data) => {
+              const pred = data.waste_type?.toUpperCase() || "";
+              let mapped = "OTHER";
+              if (pred.includes("PLASTIC")) mapped = "PLASTIC";
+              else if (pred.includes("ORGANIC") || pred.includes("VEGETATION")) mapped = "ORGANIC";
+              else if (pred.includes("CARDBOARD") || pred.includes("PAPER") || pred.includes("BULK")) mapped = "BULK";
+              else if (pred.includes("HAZARD")) mapped = "HAZARDOUS";
+
+              setFormData((prev) => ({
+                ...prev,
+                waste_type: mapped,
+              }));
+            }}
           />
         )}
 

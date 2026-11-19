@@ -199,16 +199,77 @@ diagnose-*
 **/diagnose-*
 remove-comments-deep.mjs
 
-# ── ML Service ────────────────────────────────────────────────────────────────
-# Model weights — large binary files, never commit to Git
-ml-service/models/*.keras
-ml-service/models/*.h5
-ml-service/models/*.pb
-ml-service/models/*.tflite
-# Python virtual environment
-ml-service/venv/
-ml-service/.venv/
-ml-service/__pycache__/
-ml-service/**/__pycache__/
-ml-service/*.pyc
-ml-service/**/*.pyc
+# ── ML Service, Models & Python Runtime (Non-Public) ───────────────────────────
+# Virtual environments (all variations: venv, venv311, .venv, env, etc.)
+venv/
+venv*/
+.venv/
+.venv*/
+**/venv/
+**/venv*/
+**/venv311/
+**/.venv/
+**/.venv*/
+env/
+env*/
+**/env/
+**/env*/
+ENV/
+pip-wheel-metadata/
+
+# Python compiled bytecode & runtime caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+**/*.pyc
+*.pyo
+**/*.pyo
+*.pyd
+**/*.pyd
+.pytest_cache/
+**/.pytest_cache/
+.mypy_cache/
+**/.mypy_cache/
+.ruff_cache/
+**/.ruff_cache/
+
+# Model weights, architectures, tensors & checkpoints (large/proprietary binaries)
+*.keras
+**/*.keras
+*.h5
+**/*.h5
+*.hdf5
+**/*.hdf5
+*.pb
+**/*.pb
+*.tflite
+**/*.tflite
+*.onnx
+**/*.onnx
+*.pt
+**/*.pt
+*.pth
+**/*.pth
+*.bin
+*.safetensors
+**/*.safetensors
+*.ckpt
+**/*.ckpt
+checkpoints/
+**/checkpoints/
+ml-service/models/*
+!ml-service/models/.gitkeep
+
+# Local datasets, raw training data, media & user uploads
+dataset/
+datasets/
+**/dataset/
+**/datasets/
+uploads/
+**/uploads/
+*.tar
+*.tar.gz
+*.tgz
+*.zip

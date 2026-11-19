@@ -1,0 +1,82 @@
+# ==============================================================================
+# TrashTrack AI — ML Service Git Ignore Rules
+# ==============================================================================
+
+# 1. Virtual Environments (unused and local)
+venv/
+venv*/
+venv311/
+.venv/
+.venv*/
+env/
+env*/
+ENV/
+pip-wheel-metadata/
+
+# 2. Environment Variables & Secrets (never commit)
+.env
+.env.*
+.env.local
+.env.*.local
+!.env.example
+
+# 3. Model Weights, Checkpoints & Large Binaries (do not commit to Git)
+models/*
+!models/.gitkeep
+*.keras
+*.h5
+*.hdf5
+*.pb
+*.tflite
+*.onnx
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+checkpoints/
+
+# 4. Python Bytecode, Compilations & Caches
+__pycache__/
+*/__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 5. Saved Arrays, Datasets & Serialized Objects
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.joblib
+dataset/
+datasets/
+data/
+
+# 6. Temporary Test Images & Uploads
+test_*.jpg
+test_*.jpeg
+test_*.png
+sample_*.jpg
+sample_*.png
+temp/
+tmp/
+uploads/
+
+# 7. Jupyter Notebook Checkpoints
+.ipynb_checkpoints/
+*-checkpoint.ipynb
+
+# 8. Runtime Logs
+*.log
+logs/
+
+# 9. OS Specific Files
+.DS_Store
+Thumbs.db
+desktop.ini

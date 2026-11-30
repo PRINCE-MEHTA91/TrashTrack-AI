@@ -1,10 +1,8 @@
-# Inference utilities for the TrashTrack MobileNetV2 waste classifier.
+# Inference utilities for the TrashTrack YOLO26s ONNX waste classifier.
 
 from __future__ import annotations
-
 import numpy as np
 
-# Class mapping – alphabetical order from training dataset
 CLASS_NAMES: list[str] = [
     "Cardboard",          # 0
     "Food Organics",      # 1
@@ -18,23 +16,19 @@ CLASS_NAMES: list[str] = [
 ]
 
 NUM_CLASSES = len(CLASS_NAMES)  # 9
-TOP_K = 3  # number of top predictions to return
+TOP_K = 3
 
+def run_prediction(session, preprocessed_image: np.ndarray) -> dict:
+    """Run ONNX inference; return top-1 class + top-3 predictions with confidence %."""
+    input_name = session.get_inputs()[0].name
+    output_name = session.get_outputs()[0].name
+    raw_output = session.run([output_name], {input_name: preprocessed_image})[0]
+    probabilities: np.ndarray = raw_output[0]
 
-def run_prediction(model, preprocessed_image: np.ndarray) -> dict:
-    """Run inference; return top-1 class + top-3 predictions with confidence %."""
-    raw_output = model.predict(preprocessed_image, verbose=0)  # (1, 9)
-    probabilities: np.ndarray = raw_output[0]                  # (9,)
-
-    # If the model outputs logits, apply softmax here:
-    # from scipy.special import softmax; probabilities = softmax(probabilities)
-
-    # Top-1
     top1_idx: int = int(np.argmax(probabilities))
     top1_conf: float = round(float(probabilities[top1_idx]) * 100, 2)
     top1_class: str = CLASS_NAMES[top1_idx]
 
-    # Top-K
     top_k_indices = np.argsort(probabilities)[::-1][:TOP_K]
     top_predictions = [
         {
@@ -50,4 +44,3 @@ def run_prediction(model, preprocessed_image: np.ndarray) -> dict:
         "confidence": top1_conf,
         "top_predictions": top_predictions,
     }
-

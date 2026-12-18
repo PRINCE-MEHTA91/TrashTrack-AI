@@ -1,9 +1,9 @@
 # Image preprocessing for the TrashTrack YOLO26s ONNX classifier.
-# Preprocessing: RGB -> resize 224x224 -> float32 -> normalize [0, 1] -> NCHW shape (1, 3, 224, 224).
+# Preprocessing: EXIF-orient -> RGB -> center-crop square -> resize 224x224 -> float32 [0, 1] -> NCHW (1, 3, 224, 224).
 
 import io
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 TARGET_SIZE = (224, 224)
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB limit
@@ -41,9 +41,14 @@ def validate_and_load_image(file_bytes: bytes, content_type: str = "") -> Image.
     return img
 
 def preprocess_image(img: Image.Image) -> np.ndarray:
-    """RGB -> resize 224x224 -> float32 -> scale [0, 1] -> transpose to NCHW (1, 3, 224, 224)."""
-    img = img.convert("RGB")
-    img = img.resize(TARGET_SIZE, Image.Resampling.LANCZOS)
+    """EXIF-orient -> RGB -> center-crop square -> resize 224x224 -> float32 [0, 1] -> NCHW (1, 3, 224, 224)."""
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    width, height = img.size
+    crop_size = min(width, height)
+    left = (width - crop_size) // 2
+    top = (height - crop_size) // 2
+    img = img.crop((left, top, left + crop_size, top + crop_size))
+    img = img.resize(TARGET_SIZE, Image.Resampling.BILINEAR)
     arr = np.array(img, dtype=np.float32) / 255.0
     arr = np.transpose(arr, (2, 0, 1))  # HWC -> CHW
     arr = np.expand_dims(arr, axis=0)   # (1, 3, 224, 224)

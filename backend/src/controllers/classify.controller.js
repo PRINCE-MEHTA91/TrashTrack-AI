@@ -136,8 +136,8 @@ export const classifyWasteImage = async (req, res, next) => {
       });
     }
 
-    // ── 4. Execute YOLO26s ONNX Inference ──────────────────────────────────
-    const classification = await classifyWasteBuffer(imageBuffer);
+    // ── 4. Execute Hybrid Waste Classification (ONNX + Gemini Fallback) ─────
+    const classification = await classifyWasteBuffer(imageBuffer, { mimeType });
 
     // ── 5. Return prediction ───────────────────────────────────────────────
     return res.status(200).json(classification);

@@ -2,9 +2,10 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import onnxruntime as ort
 from PIL import Image, UnidentifiedImageError
-import numpy as np
 import io
 from pathlib import Path
+from utils.preprocessing import preprocess_image
+from utils.prediction import CLASS_NAMES, run_prediction
 
 app = FastAPI(title="TrashTrack AI ML Service (YOLO26s ONNX)")
 
@@ -17,25 +18,12 @@ app.add_middleware(
 )
 
 MODEL_PATH = Path(__file__).parent / "models" / "TrashTrack_cls_best.onnx"
-
-classes = [
-    "Cardboard",
-    "Food Organics",
-    "Glass",
-    "Metal",
-    "Miscellaneous Trash",
-    "Paper",
-    "Plastic",
-    "Textile Trash",
-    "Vegetation"
-]
+classes = CLASS_NAMES
 
 if not MODEL_PATH.exists():
     raise RuntimeError(f"Model file not found at {MODEL_PATH}")
 
 session = ort.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
-input_name = session.get_inputs()[0].name
-output_name = session.get_outputs()[0].name
 
 @app.get("/")
 def root():
@@ -65,30 +53,9 @@ async def predict(file: UploadFile = File(...)):
         raise HTTPException(413, "Image must be under 10 MB")
 
     try:
-        image = Image.open(io.BytesIO(contents)).convert("RGB")
+        image = Image.open(io.BytesIO(contents))
     except (UnidentifiedImageError, OSError):
         raise HTTPException(400, "Invalid image file")
 
-    image = image.resize((224, 224))
-
-    image_array = np.array(image, dtype=np.float32) / 255.0
-    image_array = np.transpose(image_array, (2, 0, 1))  # HWC -> CHW
-    image_array = np.expand_dims(image_array, axis=0)   # (1, 3, 224, 224)
-
-    outputs = session.run([output_name], {input_name: image_array})
-    predictions = outputs[0][0]
-
-    top_indices = np.argsort(predictions)[::-1][:3]
-
-    return {
-        "success": True,
-        "waste_type": classes[int(top_indices[0])],
-        "confidence": round(float(predictions[top_indices[0]]) * 100, 2),
-        "top_predictions": [
-            {
-                "class": classes[int(i)],
-                "confidence": round(float(predictions[i]) * 100, 2)
-            }
-            for i in top_indices
-        ]
-    }
+    image_array = preprocess_image(image)
+    return run_prediction(session, image_array)

@@ -48,7 +48,15 @@ const MODEL_PATH = process.env.MODEL_PATH || DEFAULT_MODEL_PATH;
 const INPUT_WIDTH = 224;
 const INPUT_HEIGHT = 224;
 const CHANNELS = 3;
-const NUM_CLASSES = WASTE_CLASSES.length;
+const ONNX_CONFIDENCE_THRESHOLD = 0.80;
+const NO_WASTE_CATEGORY = "No Waste Detected";
+const GEMINI_MODEL = "gemini-3.5-flash";
+const GEMINI_TIMEOUT_MS = 30000;
+
+const ALLOWED_GEMINI_CATEGORIES = Object.freeze([...WASTE_CLASSES, NO_WASTE_CATEGORY]);
+
+const GEMINI_WASTE_PROMPT =
+  `Identify the main waste item in this image and classify it into strictly ONE of these exact categories: Cardboard, Food Organics, Glass, Metal, Miscellaneous Trash, Paper, Plastic, Textile Trash, Vegetation. If there is no waste item (e.g. only a person, empty room, wall, furniture), return 'No Waste Detected'. Return JSON only: {"category": "...", "confidence": 0.92}`;
 
 // ── Session Singleton ─────────────────────────────────────────────────────────
 let inferenceSession = null;
@@ -102,10 +110,11 @@ export async function getInferenceSession() {
 
 /**
  * Preprocess raw image buffer for YOLO26s classification:
- *  1. Resize to 224x224 (fit: 'fill' to match training resize)
- *  2. Remove alpha channel (3-channel RGB)
- *  3. Convert planar NCHW: shape [1, 3, 224, 224]
- *  4. Normalize pixel values from [0, 255] to [0.0, 1.0] (float32)
+ *  1. Apply EXIF orientation so smartphone photos are upright
+ *  2. Center-crop to a square min(width, height) and resize to 224x224 (no stretching)
+ *  3. Force 3-channel RGB and strip any alpha channel
+ *  4. Convert planar NCHW: shape [1, 3, 224, 224]
+ *  5. Normalize pixel values from [0, 255] to [0.0, 1.0] (float32)
  *
  * @param {Buffer} imageBuffer - Raw image buffer (JPEG, PNG, WebP, etc.)
  * @returns {Promise<ort.Tensor>}
@@ -113,9 +122,26 @@ export async function getInferenceSession() {
 export async function preprocessImage(imageBuffer) {
   let rawBuffer;
   try {
-    const result = await sharp(imageBuffer)
-      .resize(INPUT_WIDTH, INPUT_HEIGHT, { fit: "fill" })
+    const { data: orientedRaw, info } = await sharp(imageBuffer)
+      .rotate()
+      .toColourspace("srgb")
       .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    if (info.channels !== CHANNELS) {
+      throw new Error(`Expected ${CHANNELS} RGB channels, got ${info.channels}.`);
+    }
+
+    const cropSize = Math.min(info.width, info.height);
+    const left = Math.floor((info.width - cropSize) / 2);
+    const top = Math.floor((info.height - cropSize) / 2);
+
+    const result = await sharp(orientedRaw, {
+      raw: { width: info.width, height: info.height, channels: info.channels },
+    })
+      .extract({ left, top, width: cropSize, height: cropSize })
+      .resize(INPUT_WIDTH, INPUT_HEIGHT, { fit: "fill" })
       .raw()
       .toBuffer({ resolveWithObject: true });
 
@@ -142,19 +168,125 @@ export async function preprocessImage(imageBuffer) {
   return new ort.Tensor("float32", float32Data, [1, CHANNELS, INPUT_HEIGHT, INPUT_WIDTH]);
 }
 
-/**
- * Perform inference on an image buffer and return classified waste type with top predictions.
- *
- * @param {Buffer} imageBuffer - Raw image binary buffer
- * @returns {Promise<{ success: boolean, waste_type: string, confidence: number, top_predictions: Array<{ class: string, confidence: number }> }>}
- */
-export async function classifyWasteBuffer(imageBuffer) {
-  if (!imageBuffer || !Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
-    const err = new Error("Empty or invalid image buffer provided.");
-    err.statusCode = 400;
-    throw err;
+function resolveImageMimeType(imageBuffer, providedMimeType) {
+  if (typeof providedMimeType === "string" && providedMimeType.startsWith("image/")) {
+    return providedMimeType.toLowerCase();
+  }
+  if (imageBuffer.length >= 8) {
+    if (
+      imageBuffer[0] === 0x89 &&
+      imageBuffer[1] === 0x50 &&
+      imageBuffer[2] === 0x4e &&
+      imageBuffer[3] === 0x47
+    ) {
+      return "image/png";
+    }
+    if (
+      imageBuffer[0] === 0x52 &&
+      imageBuffer[1] === 0x49 &&
+      imageBuffer[2] === 0x46 &&
+      imageBuffer[3] === 0x46
+    ) {
+      return "image/webp";
+    }
+    if (imageBuffer[0] === 0x42 && imageBuffer[1] === 0x4d) {
+      return "image/bmp";
+    }
+  }
+  return "image/jpeg";
+}
+
+function parseGeminiClassification(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    throw new Error("Empty Gemini response.");
   }
 
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  const parsed = JSON.parse(cleaned);
+  const rawCategory = typeof parsed?.category === "string" ? parsed.category.trim() : "";
+  const matchedCategory = ALLOWED_GEMINI_CATEGORIES.find(
+    (c) => c.toLowerCase() === rawCategory.toLowerCase()
+  );
+
+  if (!matchedCategory) {
+    throw new Error(`Unexpected Gemini category: "${rawCategory}"`);
+  }
+
+  let confidence = Number(parsed?.confidence);
+  if (!Number.isFinite(confidence)) {
+    throw new Error("Missing or invalid Gemini confidence value.");
+  }
+  if (confidence > 0 && confidence <= 1) {
+    confidence *= 100;
+  }
+  confidence = Number(Math.max(0, Math.min(100, confidence)).toFixed(2));
+
+  return { category: matchedCategory, confidence };
+}
+
+async function classifyWithGemini(imageBuffer, mimeType, apiKey) {
+  // Key goes in the query string — most reliable across all Gemini API versions
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+
+  console.log(`[ClassifierService] Calling Gemini Vision (${GEMINI_MODEL}) for classification…`);
+
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: GEMINI_WASTE_PROMPT },
+              {
+                inline_data: {
+                  mime_type: mimeType,
+                  data: imageBuffer.toString("base64"),
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+        },
+      }),
+      signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+    });
+  } catch (networkErr) {
+    throw new Error(`Gemini network/timeout error: ${networkErr.message}`);
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(
+      `Gemini API HTTP ${response.status}: ${errText.slice(0, 400) || "(no body)"}`
+    );
+  }
+
+  const payload = await response.json();
+  const rawText = payload?.candidates?.[0]?.content?.parts
+    ?.map((part) => part?.text)
+    .filter(Boolean)
+    .join("");
+
+  console.log("[ClassifierService] Gemini raw response text:", rawText);
+
+  return parseGeminiClassification(rawText);
+}
+
+/**
+ * Run local TrashTrack_cls_best.onnx inference on an image buffer.
+ */
+async function classifyWithOnnx(imageBuffer) {
   const session = await getInferenceSession();
   const inputTensor = await preprocessImage(imageBuffer);
 
@@ -178,33 +310,91 @@ export async function classifyWasteBuffer(imageBuffer) {
     throw err;
   }
 
-  let probs = Array.from(outputTensor.data);
+  // TrashTrack_cls_best.onnx (YOLO26s-cls) already outputs Softmax probabilities (sum ≈ 1.0).
+  const probs = Array.from(outputTensor.data);
 
-  // Fallback Softmax if model output does not sum to 1.0 or contains negative values
-  const sum = probs.reduce((acc, v) => acc + v, 0);
-  const hasNegative = probs.some((v) => v < 0);
-  if (Math.abs(sum - 1.0) > 0.05 || hasNegative) {
-    const maxVal = Math.max(...probs);
-    const expVals = probs.map((v) => Math.exp(v - maxVal));
-    const expSum = expVals.reduce((acc, v) => acc + v, 0);
-    probs = expVals.map((v) => (expSum > 0 ? v / expSum : 0));
-  }
-
-  // Map to classes and sort descending by confidence percentage
-  const predictions = probs.map((prob, idx) => ({
-    class: WASTE_CLASSES[idx] || `Class ${idx}`,
-    confidence: Number((prob * 100).toFixed(2)),
-  }));
-
-  predictions.sort((a, b) => b.confidence - a.confidence);
+  // Map to classes and sort descending by raw probability
+  const predictions = probs
+    .map((prob, idx) => ({
+      class: WASTE_CLASSES[idx] || `Class ${idx}`,
+      prob,
+      confidence: Number((prob * 100).toFixed(2)),
+    }))
+    .sort((a, b) => b.prob - a.prob);
 
   const topPrediction = predictions[0];
-  const top3 = predictions.slice(0, 3);
+  const top3 = predictions.slice(0, 3).map(({ class: cls, confidence }) => ({
+    class: cls,
+    confidence,
+  }));
 
   return {
     success: true,
+    category: topPrediction.class,
     waste_type: topPrediction.class,
     confidence: topPrediction.confidence,
+    isWaste: true,
+    source: "onnx-fallback",
+    ...(topPrediction.prob < ONNX_CONFIDENCE_THRESHOLD ? { lowConfidence: true } : {}),
     top_predictions: top3,
   };
+}
+
+/**
+ * Perform hybrid waste classification (Gemini Vision primary, local ONNX fallback):
+ *  1. If GEMINI_API_KEY is configured, classify with Gemini 2.5 Flash first.
+ *  2. If the key is missing or Gemini fails, fall back to local TrashTrack_cls_best.onnx.
+ *
+ * @param {Buffer} imageBuffer - Raw image binary buffer
+ * @param {{ mimeType?: string }} [options]
+ */
+export async function classifyWasteBuffer(imageBuffer, options = {}) {
+  if (!imageBuffer || !Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+    const err = new Error("Empty or invalid image buffer provided.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
+
+  // ── Diagnostic: show whether Gemini is wired up ──────────────────────────────
+  console.log(
+    `[ClassifierService] GEMINI_API_KEY loaded: ${Boolean(geminiApiKey)} | length: ${geminiApiKey?.length ?? 0}`
+  );
+
+  if (geminiApiKey) {
+    try {
+      const mimeType = resolveImageMimeType(imageBuffer, options?.mimeType);
+      const geminiResult = await classifyWithGemini(imageBuffer, mimeType, geminiApiKey);
+      const isWaste = geminiResult.category !== NO_WASTE_CATEGORY;
+
+      console.log(
+        `[ClassifierService] ✅ Result source: gemini | category: ${geminiResult.category} | confidence: ${geminiResult.confidence}`
+      );
+
+      return {
+        success: true,
+        category: geminiResult.category,
+        waste_type: geminiResult.category,
+        confidence: geminiResult.confidence,
+        isWaste,
+        source: "gemini",
+        top_predictions: isWaste
+          ? [{ class: geminiResult.category, confidence: geminiResult.confidence }]
+          : [],
+      };
+    } catch (geminiErr) {
+      console.warn(
+        `[ClassifierService] ⚠️  Gemini failed — ${geminiErr.message} — falling back to local ONNX model.`
+      );
+    }
+  } else {
+    console.log("[ClassifierService] GEMINI_API_KEY not set — using local ONNX model directly.");
+  }
+
+  const onnxResult = await classifyWithOnnx(imageBuffer);
+  console.log(
+    `[ClassifierService] ✅ Result source: ${onnxResult.source} | category: ${onnxResult.category} | confidence: ${onnxResult.confidence}`
+  );
+  return onnxResult;
 }

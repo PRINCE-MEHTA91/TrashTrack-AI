@@ -11,12 +11,21 @@ import {
   Sparkles,
   Loader2,
   AlertCircle,
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   CheckCircle2,
   RefreshCw,
 } from "lucide-react";
 import { API_URL } from "../../config/api.js";
+
+function isNoWasteDetected(data) {
+  return (
+    data?.category === "No Waste Detected" ||
+    data?.waste_type === "No Waste Detected" ||
+    data?.isWaste === false
+  );
+}
 
 // ── Confidence colour thresholds ──────────────────────────────────────────────
 function confidenceColor(pct) {
@@ -68,7 +77,7 @@ export default function WasteClassificationPanel({ imageBase64, token, onPredict
       if (res.ok && data.success) {
         setResult(data);
         setStatus("done");
-        if (typeof onPredictedRef.current === "function") {
+        if (!isNoWasteDetected(data) && typeof onPredictedRef.current === "function") {
           onPredictedRef.current(data);
         }
       } else {
@@ -107,6 +116,9 @@ export default function WasteClassificationPanel({ imageBase64, token, onPredict
   // Don't render anything until there's something to show
   if (status === "idle") return null;
 
+  const noWaste = status === "done" && isNoWasteDetected(result);
+  const displayCategory = result?.category || result?.waste_type;
+
   return (
     <div className="rounded-xl border border-surface-border bg-surface-muted overflow-hidden transition-all duration-300">
       {/* Header bar */}
@@ -125,7 +137,7 @@ export default function WasteClassificationPanel({ imageBase64, token, onPredict
         )}
 
         {/* Expand / collapse when done */}
-        {status === "done" && result && (
+        {status === "done" && result && !noWaste && result.top_predictions?.length > 1 && (
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
@@ -168,14 +180,29 @@ export default function WasteClassificationPanel({ imageBase64, token, onPredict
         </div>
       )}
 
-      {/* Result */}
-      {status === "done" && result && (
+      {/* Result: No Waste Detected warning */}
+      {status === "done" && result && noWaste && (
+        <div className="px-4 pb-4">
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-300"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              No waste detected in photo — please retake with a waste item clearly visible
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Result: Valid waste prediction */}
+      {status === "done" && result && !noWaste && (
         <div className="px-4 pb-4 space-y-3">
           {/* Top-1 result */}
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="text-sm font-bold text-white truncate">{result.waste_type}</span>
+              <span className="text-sm font-bold text-white truncate">{displayCategory}</span>
             </div>
             <span className={`text-sm font-bold tabular-nums shrink-0 ${confidenceColor(result.confidence)}`}>
               {result.confidence.toFixed(1)}%
